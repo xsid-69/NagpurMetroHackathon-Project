@@ -1,0 +1,19 @@
+# Dependencies & Build Artifacts
+node_modules/
+frontend/.next/
+frontend/out/
+__pycache__/
+*.pyc
+*.db
+.pytest_cache/
+
+# Environment Secrets
+.env
+.env.local
+frontend/.env.local
+backend/.env
+
+# Temporary Render / Brag Work Files
+brag-output/composition/.hyperframes/
+brag-output/composition/assets/music/audio-data.json
+scratch/

@@ -1,0 +1,362 @@
+"""SparePulse FastAPI Backend — Team PIXEL PIRATES (Junction 2027, Problem 2)."""
+
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import sqlite3
+from typing import Literal
+import uuid
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+from rapidfuzz import fuzz
+
+from gatepass_pdf import build_gate_pass_pdf
+from normalizer import normalize_lines
+
+BASE_DIR = Path(__file__).resolve().parent
+DB_PATH = Path("/tmp/sparepulse.db") if os.getenv("VERCEL") else (BASE_DIR / "sparepulse.db")
+SEED_PATH = BASE_DIR / "seed_data.json"
+_DB_INITIALIZED = False
+
+
+def get_conn() -> sqlite3.Connection:
+    if not _DB_INITIALIZED or not DB_PATH.exists():
+        init_db()
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db() -> None:
+    """Create tables and pre-seed 20 Vidarbha industrial spare parts if empty."""
+    global _DB_INITIALIZED
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS inventory (
+                id TEXT PRIMARY KEY,
+                raw_entry TEXT NOT NULL,
+                part_number TEXT NOT NULL,
+                brand TEXT NOT NULL,
+                category TEXT NOT NULL,
+                normalized_name TEXT NOT NULL,
+                quantity INTEGER NOT NULL,
+                unit_value_inr INTEGER NOT NULL DEFAULT 500,
+                supplier_name TEXT NOT NULL,
+                location TEXT NOT NULL,
+                distance_km REAL NOT NULL,
+                status TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sos_requests (
+                sos_id TEXT PRIMARY KEY,
+                requester_factory TEXT NOT NULL,
+                query_text TEXT NOT NULL,
+                urgency TEXT NOT NULL,
+                requested_qty INTEGER NOT NULL DEFAULT 1,
+                matched_inventory_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                gate_pass_json TEXT,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        count = conn.execute("SELECT COUNT(*) FROM inventory").fetchone()[0]
+        if count == 0 and SEED_PATH.exists():
+            seed_items = json.loads(SEED_PATH.read_text(encoding="utf-8"))
+            conn.executemany(
+                """
+                INSERT INTO inventory (
+                    id, raw_entry, part_number, brand, category, normalized_name,
+                    quantity, unit_value_inr, supplier_name, location, distance_km, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        it["id"],
+                        it["raw_entry"],
+                        it["part_number"],
+                        it["brand"],
+                        it["category"],
+                        it["normalized_name"],
+                        it["quantity"],
+                        it.get("unit_value_inr", 500),
+                        it["supplier_name"],
+                        it["location"],
+                        it["distance_km"],
+                        it["status"],
+                    )
+                    for it in seed_items
+                ],
+            )
+        conn.commit()
+    _DB_INITIALIZED = True
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(
+    title="SparePulse API — Vidarbha Industrial SOS & Dead-Stock Exchange",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class NormalizeRequest(BaseModel):
+    raw_text: str = Field(..., min_length=2)
+    supplier_name: str = "Hingna Precision Components"
+    location: str = "Hingna MIDC, Plot F-19"
+    distance_km: float = Field(default=3.8, ge=0.1, le=200.0)
+    save_to_inventory: bool = True
+
+
+class MatchRequest(BaseModel):
+    query_text: str = Field(..., min_length=2)
+    limit: int = Field(default=5, ge=1, le=20)
+
+
+class CreateSOSRequest(BaseModel):
+    requester_factory: str = Field(default="Apex Agro Processing Unit (Hingna MIDC)")
+    query_text: str = Field(..., min_length=2)
+    urgency: Literal["CRITICAL", "HIGH", "NORMAL"] = "CRITICAL"
+    requested_qty: int = Field(default=1, ge=1, le=100)
+    matched_inventory_id: str
+
+
+class AcceptSOSRequest(BaseModel):
+    terms: str = "Emergency Loan / 48-Hr Replacement"
+
+
+def row_to_sos(row: sqlite3.Row) -> dict:
+    d = dict(row)
+    d["gate_pass"] = json.loads(d.pop("gate_pass_json")) if d.get("gate_pass_json") else None
+    return d
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "service": "SparePulse FastAPI"}
+
+
+@app.get("/api/inventory")
+def list_inventory():
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM inventory ORDER BY distance_km ASC").fetchall()
+        return {"items": [dict(r) for r in rows]}
+
+
+@app.post("/api/inventory/normalize")
+async def normalize_inventory(req: NormalizeRequest):
+    normalized = await normalize_lines(req.raw_text)
+    saved_items = []
+    if req.save_to_inventory and normalized:
+        with get_conn() as conn:
+            for item in normalized:
+                inv_id = f"INV-{uuid.uuid4().hex[:5].upper()}"
+                record = (
+                    inv_id,
+                    item["raw_entry"],
+                    item["part_number"],
+                    item["brand"],
+                    item["category"],
+                    item["normalized_name"],
+                    item["quantity"],
+                    750,
+                    req.supplier_name,
+                    req.location,
+                    req.distance_km,
+                    "AVAILABLE",
+                )
+                conn.execute(
+                    """
+                    INSERT INTO inventory (
+                        id, raw_entry, part_number, brand, category, normalized_name,
+                        quantity, unit_value_inr, supplier_name, location, distance_km, status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    record,
+                )
+                saved_items.append({**item, "id": inv_id, "supplier_name": req.supplier_name, "location": req.location, "distance_km": req.distance_km})
+            conn.commit()
+    return {"normalized": saved_items if saved_items else normalized, "saved": req.save_to_inventory}
+
+
+@app.post("/api/sos/match")
+def match_sos(req: MatchRequest):
+    query = req.query_text.strip().lower()
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM inventory WHERE quantity > 0").fetchall()
+
+    scored = []
+    for row in rows:
+        item = dict(row)
+        haystack = f"{item['part_number']} {item['brand']} {item['category']} {item['normalized_name']} {item['raw_entry']}".lower()
+        token_score = fuzz.token_set_ratio(query, haystack)
+        partial_score = fuzz.partial_ratio(query, item["part_number"].lower())
+        part_bonus = 12 if item["part_number"].lower() in query or any(t in item["part_number"].lower() for t in query.split() if len(t) >= 4) else 0
+        raw_match = min(99, int(round(0.65 * token_score + 0.35 * partial_score + part_bonus)))
+        distance_penalty = item["distance_km"] * 0.45
+        rank_score = raw_match - distance_penalty
+
+        if raw_match >= 40:
+            item["match_score"] = raw_match
+            item["eta_minutes"] = max(12, int(round(item["distance_km"] * 2.4 + 8)))
+            item["_rank"] = rank_score
+            scored.append(item)
+
+    scored.sort(key=lambda x: x["_rank"], reverse=True)
+    for it in scored:
+        it.pop("_rank", None)
+    return {"matches": scored[: req.limit], "query": req.query_text}
+
+
+@app.post("/api/sos")
+def create_sos(req: CreateSOSRequest):
+    with get_conn() as conn:
+        item = conn.execute("SELECT * FROM inventory WHERE id = ?", (req.matched_inventory_id,)).fetchone()
+        if not item:
+            raise HTTPException(status_code=404, detail="Inventory item not found")
+        if item["quantity"] < req.requested_qty:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Requested qty ({req.requested_qty}) exceeds available stock ({item['quantity']})",
+            )
+
+        sos_id = f"SOS-2027-{uuid.uuid4().hex[:4].upper()}"
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        conn.execute(
+            """
+            INSERT INTO sos_requests (
+                sos_id, requester_factory, query_text, urgency, requested_qty,
+                matched_inventory_id, status, gate_pass_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'PENDING', NULL, ?)
+            """,
+            (sos_id, req.requester_factory, req.query_text, req.urgency, req.requested_qty, req.matched_inventory_id, now),
+        )
+        conn.commit()
+        created = conn.execute("SELECT * FROM sos_requests WHERE sos_id = ?", (sos_id,)).fetchone()
+    return {"sos": row_to_sos(created), "item": dict(item)}
+
+
+@app.get("/api/sos")
+def list_sos():
+    with get_conn() as conn:
+        sos_rows = conn.execute("SELECT * FROM sos_requests ORDER BY created_at DESC").fetchall()
+        inv_rows = conn.execute("SELECT * FROM inventory").fetchall()
+
+    inv_map = {r["id"]: dict(r) for r in inv_rows}
+    enriched = []
+    accepted_count = 0
+    unlocked_inr = 0
+    for row in sos_rows:
+        s = row_to_sos(row)
+        item = inv_map.get(s["matched_inventory_id"])
+        s["item"] = item
+        if s["status"] in ("ACCEPTED", "DISPATCHED"):
+            accepted_count += 1
+            if item:
+                unlocked_inr += item.get("unit_value_inr", 500) * s.get("requested_qty", 1)
+        enriched.append(s)
+
+    total_deadstock_inr = sum(it.get("unit_value_inr", 500) * it.get("quantity", 0) for it in inv_map.values())
+    return {
+        "requests": enriched,
+        "kpis": {
+            "total_parts_listed": len(inv_map),
+            "dead_stock_pool_inr": total_deadstock_inr,
+            "dead_stock_unlocked_inr": unlocked_inr,
+            "downtime_saved_hours": accepted_count * 18,
+            "pending_sos": sum(1 for r in enriched if r["status"] == "PENDING"),
+            "approved_passes": accepted_count,
+        },
+    }
+
+
+@app.post("/api/sos/{sos_id}/accept")
+def accept_sos(sos_id: str, req: AcceptSOSRequest | None = None):
+    terms = req.terms if req else "Emergency Loan / 48-Hr Replacement"
+    with get_conn() as conn:
+        sos = conn.execute("SELECT * FROM sos_requests WHERE sos_id = ?", (sos_id,)).fetchone()
+        if not sos:
+            raise HTTPException(status_code=404, detail="SOS request not found")
+        if sos["status"] != "PENDING":
+            raise HTTPException(status_code=400, detail=f"SOS is already {sos['status']}")
+
+        item = conn.execute("SELECT * FROM inventory WHERE id = ?", (sos["matched_inventory_id"],)).fetchone()
+        if not item:
+            raise HTTPException(status_code=404, detail="Matched inventory item not found")
+        if item["quantity"] < sos["requested_qty"]:
+            raise HTTPException(status_code=400, detail="Insufficient stock to fulfill SOS")
+
+        new_qty = item["quantity"] - sos["requested_qty"]
+        new_inv_status = "AVAILABLE" if new_qty > 0 else "OUT_OF_STOCK"
+        conn.execute("UPDATE inventory SET quantity = ?, status = ? WHERE id = ?", (new_qty, new_inv_status, item["id"]))
+
+        gate_pass = {
+            "pass_id": f"GP-{uuid.uuid4().hex[:5].upper()}",
+            "issued_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "pickup_location": f"{item['supplier_name']}, {item['location']}",
+            "authorized_qty": sos["requested_qty"],
+            "terms": terms,
+        }
+        conn.execute(
+            "UPDATE sos_requests SET status = 'ACCEPTED', gate_pass_json = ? WHERE sos_id = ?",
+            (json.dumps(gate_pass), sos_id),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM sos_requests WHERE sos_id = ?", (sos_id,)).fetchone()
+    return {"sos": row_to_sos(updated), "item": dict(item)}
+
+
+@app.post("/api/sos/{sos_id}/dispatch")
+def dispatch_sos(sos_id: str):
+    with get_conn() as conn:
+        sos = conn.execute("SELECT * FROM sos_requests WHERE sos_id = ?", (sos_id,)).fetchone()
+        if not sos:
+            raise HTTPException(status_code=404, detail="SOS request not found")
+        if sos["status"] != "ACCEPTED":
+            raise HTTPException(status_code=400, detail="SOS must be ACCEPTED before DISPATCHED")
+        conn.execute("UPDATE sos_requests SET status = 'DISPATCHED' WHERE sos_id = ?", (sos_id,))
+        conn.commit()
+        updated = conn.execute("SELECT * FROM sos_requests WHERE sos_id = ?", (sos_id,)).fetchone()
+    return {"sos": row_to_sos(updated)}
+
+
+@app.get("/api/sos/{sos_id}/gate-pass/pdf")
+def download_gate_pass_pdf(sos_id: str):
+    with get_conn() as conn:
+        sos_row = conn.execute("SELECT * FROM sos_requests WHERE sos_id = ?", (sos_id,)).fetchone()
+        if not sos_row:
+            raise HTTPException(status_code=404, detail="SOS request not found")
+        sos = row_to_sos(sos_row)
+        if not sos.get("gate_pass"):
+            raise HTTPException(status_code=400, detail="Gate-Pass not yet issued for this SOS")
+        item_row = conn.execute("SELECT * FROM inventory WHERE id = ?", (sos["matched_inventory_id"],)).fetchone()
+        if not item_row:
+            raise HTTPException(status_code=404, detail="Inventory item not found")
+    pdf_bytes = build_gate_pass_pdf(sos, dict(item_row))
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename={sos['gate_pass']['pass_id']}.pdf"},
+    )

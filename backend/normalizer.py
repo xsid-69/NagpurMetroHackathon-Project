@@ -1,0 +1,148 @@
+"""Messy industrial spare-part normalizer (Groq LLM + deterministic regex fallback)."""
+
+import json
+import os
+import re
+from typing import Any
+
+import httpx
+
+KNOWN_BRANDS = [
+    ("skf", "SKF"),
+    ("fag", "FAG"),
+    ("nsk", "NSK"),
+    ("timken", "Timken"),
+    ("siemens", "Siemens"),
+    ("schneider", "Schneider Electric"),
+    ("festo", "Festo"),
+    ("smc", "SMC"),
+    ("janatics", "Janatics"),
+    ("fenner", "Fenner"),
+    ("gates", "Gates"),
+    ("abb", "ABB"),
+    ("crompton", "Crompton"),
+    ("omron", "Omron"),
+    ("delta", "Delta"),
+    ("l&t", "L&T"),
+    ("meanwell", "Mean Well"),
+    ("mean well", "Mean Well"),
+    ("rexroth", "Bosch Rexroth"),
+]
+
+CATEGORY_RULES = [
+    (r"\b(brg|bearing|bearings|ball|roller)\b", "Bearing"),
+    (r"\b(contactor|3rt\d+)\b", "Contactor"),
+    (r"\b(v[-\s]?belt|belt)\b", "V-Belt"),
+    (r"\b(solenoid|vlv|valve)\b", "Pneumatic Valve"),
+    (r"\b(motor|hp|rpm|induction)\b", "Electric Motor"),
+    (r"\b(sensor|proximity|e2e)\b", "Sensor"),
+    (r"\b(relay|lrd\d+|overload)\b", "Relay"),
+    (r"\b(vfd|drive|inverter)\b", "VFD Drive"),
+    (r"\b(mccb|mcb|breaker)\b", "Circuit Breaker"),
+    (r"\b(cyl|cylinder|pneumatic)\b", "Pneumatic Cylinder"),
+    (r"\b(smps|power supply)\b", "Power Supply"),
+    (r"\b(plc|cpu|simatic)\b", "PLC Module"),
+]
+
+
+def regex_normalize_line(raw_line: str) -> dict[str, Any]:
+    """Deterministically extract brand, part_number, category, quantity, and clean name."""
+    cleaned = raw_line.strip()
+    lower = cleaned.lower()
+
+    brand = "Generic Industrial"
+    for key, label in KNOWN_BRANDS:
+        if re.search(rf"\b{re.escape(key)}\b", lower) or key in lower:
+            brand = label
+            break
+
+    category = "Spare Part"
+    for pattern, cat in CATEGORY_RULES:
+        if re.search(pattern, lower):
+            category = cat
+            break
+
+    # Extract quantity like "4pcs", "10nos", "qty 5", "x6"
+    qty = 1
+    qty_match = re.search(r"(?:qty[:\s]*|x\s*)?(\d+)\s*(?:pcs|nos|pc|units|ea)\b", lower)
+    if qty_match:
+        qty = max(1, int(qty_match.group(1)))
+
+    # Extract part number (alphanumeric with optional dashes/slashes, containing at least one digit)
+    tokens = re.findall(r"\b[A-Za-z0-9][A-Za-z0-9\-/]{2,}\b", cleaned)
+    part_number = "STD-PART"
+    for tok in tokens:
+        if any(c.isdigit() for c in tok) and not re.match(r"^\d+(pcs|nos|v|dc|ac|hp|rpm|a|mm)$", tok.lower()):
+            part_number = tok.upper()
+            break
+
+    # Expand common shop-floor abbreviations
+    expanded = cleaned
+    replacements = [
+        (r"\bbrg\b", "Bearing"),
+        (r"\bvlv\b", "Valve"),
+        (r"\bgrv\b", "Groove"),
+        (r"\b3ph\b", "3-Phase"),
+        (r"\bcyl\b", "Cylinder"),
+        (r"\bdeadstock\b", ""),
+        (r"\bold stock\b", ""),
+        (r"\b\d+\s*(?:pcs|nos)\b", ""),
+    ]
+    for pat, rep in replacements:
+        expanded = re.sub(pat, rep, expanded, flags=re.IGNORECASE)
+    expanded = re.sub(r"\s{2,}", " ", expanded).strip(" -(),")
+
+    normalized_name = f"{brand} {category} {part_number}"
+    if expanded and len(expanded) > 4:
+        normalized_name = f"{expanded[:1].upper()}{expanded[1:]}"
+        if part_number != "STD-PART" and part_number not in normalized_name.upper():
+            normalized_name = f"{normalized_name} ({part_number})"
+
+    return {
+        "raw_entry": cleaned,
+        "part_number": part_number,
+        "brand": brand,
+        "category": category,
+        "normalized_name": normalized_name,
+        "quantity": qty,
+        "engine": "regex-fallback",
+    }
+
+
+async def normalize_lines(raw_text: str) -> list[dict[str, Any]]:
+    """Normalize messy spare-part lines using Groq LLM if configured, else regex fallback."""
+    lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
+    if not lines:
+        return []
+
+    groq_key = os.getenv("GROQ_API_KEY", "").strip()
+    if groq_key:
+        try:
+            prompt = (
+                "Extract structured spare-part JSON array from these messy factory lines. "
+                "Each item must have keys: raw_entry, part_number, brand, category, normalized_name, quantity (int). "
+                "Return ONLY valid JSON array.\nLines:\n" + "\n".join(lines)
+            )
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {groq_key}"},
+                    json={
+                        "model": "llama-3.1-8b-instant",
+                        "messages": [{"role": "user", "content": prompt}],
+                        "temperature": 0.1,
+                    },
+                )
+                if resp.status_code == 200:
+                    content = resp.json()["choices"][0]["message"]["content"]
+                    match = re.search(r"\[.*\]", content, re.DOTALL)
+                    if match:
+                        parsed = json.loads(match.group(0))
+                        if isinstance(parsed, list) and len(parsed) == len(lines):
+                            for item in parsed:
+                                item["engine"] = "groq-llama-3.1"
+                            return parsed
+        except Exception:
+            pass  # Fall back cleanly to deterministic regex parser
+
+    return [regex_normalize_line(line) for line in lines]
