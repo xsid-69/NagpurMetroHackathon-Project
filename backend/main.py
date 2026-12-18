@@ -19,12 +19,14 @@ from gatepass_pdf import build_gate_pass_pdf
 from normalizer import normalize_lines
 
 BASE_DIR = Path(__file__).resolve().parent
+# shortcut: Vercel Serverless Functions mount source read-only and reset /tmp across cold starts; move to managed Postgres (e.g. Neon) if multi-container durability is needed beyond the hackathon demo.
 DB_PATH = Path("/tmp/sparepulse.db") if os.getenv("VERCEL") else (BASE_DIR / "sparepulse.db")
 SEED_PATH = BASE_DIR / "seed_data.json"
 _DB_INITIALIZED = False
 
 
 def get_conn() -> sqlite3.Connection:
+    """Open a SQLite connection, ensuring schema and 20-SKU seed data exist first."""
     if not _DB_INITIALIZED or not DB_PATH.exists():
         init_db()
     conn = sqlite3.connect(DB_PATH)
@@ -155,11 +157,13 @@ def row_to_sos(row: sqlite3.Row) -> dict:
 
 @app.get("/api/health")
 def health():
+    """Liveness check used by the frontend header indicator and smoke checks."""
     return {"status": "ok", "service": "SparePulse FastAPI"}
 
 
 @app.get("/api/inventory")
 def list_inventory():
+    """Return all available and out-of-stock MIDC spare parts sorted nearest-first."""
     with get_conn() as conn:
         rows = conn.execute("SELECT * FROM inventory ORDER BY distance_km ASC").fetchall()
         return {"items": [dict(r) for r in rows]}
@@ -167,6 +171,7 @@ def list_inventory():
 
 @app.post("/api/inventory/normalize")
 async def normalize_inventory(req: NormalizeRequest):
+    """Parse messy raw spreadsheet lines via Groq LLM (or regex fallback) and persist clean SKUs."""
     normalized = await normalize_lines(req.raw_text)
     saved_items = []
     if req.save_to_inventory and normalized:
@@ -203,6 +208,7 @@ async def normalize_inventory(req: NormalizeRequest):
 
 @app.post("/api/sos/match")
 def match_sos(req: MatchRequest):
+    """Score available inventory with rapidfuzz token/partial matching and penalize distance."""
     query = req.query_text.strip().lower()
     with get_conn() as conn:
         rows = conn.execute("SELECT * FROM inventory WHERE quantity > 0").fetchall()
@@ -213,6 +219,7 @@ def match_sos(req: MatchRequest):
         haystack = f"{item['part_number']} {item['brand']} {item['category']} {item['normalized_name']} {item['raw_entry']}".lower()
         token_score = fuzz.token_set_ratio(query, haystack)
         partial_score = fuzz.partial_ratio(query, item["part_number"].lower())
+        # Reward exact/partial part-number hits (e.g. "6205") so shop-floor codes outrank generic words
         part_bonus = 12 if item["part_number"].lower() in query or any(t in item["part_number"].lower() for t in query.split() if len(t) >= 4) else 0
         raw_match = min(99, int(round(0.65 * token_score + 0.35 * partial_score + part_bonus)))
         distance_penalty = item["distance_km"] * 0.45
@@ -294,6 +301,7 @@ def list_sos():
 
 @app.post("/api/sos/{sos_id}/accept")
 def accept_sos(sos_id: str, req: AcceptSOSRequest | None = None):
+    """Approve a pending SOS, decrement supplier stock atomically, and issue a Digital Gate-Pass."""
     terms = req.terms if req else "Emergency Loan / 48-Hr Replacement"
     with get_conn() as conn:
         sos = conn.execute("SELECT * FROM sos_requests WHERE sos_id = ?", (sos_id,)).fetchone()

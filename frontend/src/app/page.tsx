@@ -104,40 +104,43 @@ export default function SparePulseConsole() {
             <button
               type="button"
               onClick={() => setActiveTab("engineer")}
-              className={`inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap px-3.5 py-2 text-xs font-bold transition ${
+              className={`inline-flex cursor-pointer items-center justify-center gap-1.5 px-2 py-2 text-xs font-bold transition sm:gap-2 sm:px-3.5 sm:whitespace-nowrap ${
                 activeTab === "engineer"
                   ? "bg-slate-900 text-white"
                   : "text-slate-700 hover:bg-white hover:text-slate-950"
               }`}
             >
               <Wrench className="h-3.5 w-3.5 shrink-0" />
-              <span>01 // Engineer SOS</span>
+              <span className="sm:hidden">SOS</span>
+              <span className="hidden sm:inline">01 // Engineer SOS</span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveTab("normalizer")}
-              className={`inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap px-3.5 py-2 text-xs font-bold transition ${
+              className={`inline-flex cursor-pointer items-center justify-center gap-1.5 px-2 py-2 text-xs font-bold transition sm:gap-2 sm:px-3.5 sm:whitespace-nowrap ${
                 activeTab === "normalizer"
                   ? "bg-slate-900 text-white"
                   : "text-slate-700 hover:bg-white hover:text-slate-950"
               }`}
             >
               <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
-              <span>02 // Data Normalizer</span>
+              <span className="sm:hidden">Clean</span>
+              <span className="hidden sm:inline">02 // Data Normalizer</span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveTab("supplier")}
-              className={`inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap px-3.5 py-2 text-xs font-bold transition ${
+              className={`inline-flex cursor-pointer items-center justify-center gap-1.5 px-2 py-2 text-xs font-bold transition sm:gap-2 sm:px-3.5 sm:whitespace-nowrap ${
                 activeTab === "supplier"
                   ? "bg-slate-900 text-white"
                   : "text-slate-700 hover:bg-white hover:text-slate-950"
               }`}
             >
               <Factory className="h-3.5 w-3.5 shrink-0" />
-              <span>03 // Supplier Gate-Pass</span>
+              <span className="sm:hidden">Pass</span>
+              <span className="hidden sm:inline">03 // Supplier Gate-Pass</span>
               {kpis.pending_sos > 0 && (
                 <span className="bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-black text-slate-950 tabular-nums">
                   {kpis.pending_sos}
