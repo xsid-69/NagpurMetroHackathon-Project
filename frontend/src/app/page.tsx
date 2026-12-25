@@ -255,6 +255,7 @@ export default function SparePulseConsole() {
         {/* Active Role Screen */}
         {activeTab === "engineer" && (
           <EngineerTab
+            inventory={inventory}
             requests={requests}
             onRefresh={refreshData}
             onOpenGatePass={(sos) => setSelectedGatePass(sos)}

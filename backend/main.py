@@ -172,6 +172,8 @@ def list_inventory():
 @app.post("/api/inventory/normalize")
 async def normalize_inventory(req: NormalizeRequest):
     """Parse messy raw spreadsheet lines via Groq LLM (or regex fallback) and persist clean SKUs."""
+    if not req.raw_text.strip():
+        raise HTTPException(status_code=400, detail="raw_text must contain at least one non-empty line")
     normalized = await normalize_lines(req.raw_text)
     saved_items = []
     if req.save_to_inventory and normalized:
@@ -239,14 +241,21 @@ def match_sos(req: MatchRequest):
 
 @app.post("/api/sos")
 def create_sos(req: CreateSOSRequest):
+    """Validate available unreserved stock and create a PENDING emergency SOS request."""
     with get_conn() as conn:
         item = conn.execute("SELECT * FROM inventory WHERE id = ?", (req.matched_inventory_id,)).fetchone()
         if not item:
             raise HTTPException(status_code=404, detail="Inventory item not found")
-        if item["quantity"] < req.requested_qty:
+        pending_row = conn.execute(
+            "SELECT COALESCE(SUM(requested_qty), 0) FROM sos_requests WHERE matched_inventory_id = ? AND status = 'PENDING'",
+            (req.matched_inventory_id,),
+        ).fetchone()
+        reserved_qty = pending_row[0] if pending_row else 0
+        available_for_sos = item["quantity"] - reserved_qty
+        if available_for_sos < req.requested_qty:
             raise HTTPException(
                 status_code=400,
-                detail=f"Requested qty ({req.requested_qty}) exceeds available stock ({item['quantity']})",
+                detail=f"Requested qty ({req.requested_qty}) exceeds unreserved stock ({max(0, available_for_sos)} available, {reserved_qty} pending)",
             )
 
         sos_id = f"SOS-2027-{uuid.uuid4().hex[:4].upper()}"
@@ -304,6 +313,7 @@ def accept_sos(sos_id: str, req: AcceptSOSRequest | None = None):
     """Approve a pending SOS, decrement supplier stock atomically, and issue a Digital Gate-Pass."""
     terms = req.terms if req else "Emergency Loan / 48-Hr Replacement"
     with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         sos = conn.execute("SELECT * FROM sos_requests WHERE sos_id = ?", (sos_id,)).fetchone()
         if not sos:
             raise HTTPException(status_code=404, detail="SOS request not found")
@@ -313,12 +323,18 @@ def accept_sos(sos_id: str, req: AcceptSOSRequest | None = None):
         item = conn.execute("SELECT * FROM inventory WHERE id = ?", (sos["matched_inventory_id"],)).fetchone()
         if not item:
             raise HTTPException(status_code=404, detail="Matched inventory item not found")
-        if item["quantity"] < sos["requested_qty"]:
-            raise HTTPException(status_code=400, detail="Insufficient stock to fulfill SOS")
 
-        new_qty = item["quantity"] - sos["requested_qty"]
-        new_inv_status = "AVAILABLE" if new_qty > 0 else "OUT_OF_STOCK"
-        conn.execute("UPDATE inventory SET quantity = ?, status = ? WHERE id = ?", (new_qty, new_inv_status, item["id"]))
+        cur = conn.execute(
+            """
+            UPDATE inventory
+            SET quantity = quantity - ?,
+                status = CASE WHEN quantity - ? > 0 THEN 'AVAILABLE' ELSE 'OUT_OF_STOCK' END
+            WHERE id = ? AND quantity >= ?
+            """,
+            (sos["requested_qty"], sos["requested_qty"], item["id"], sos["requested_qty"]),
+        )
+        if cur.rowcount != 1:
+            raise HTTPException(status_code=400, detail="Insufficient stock to fulfill SOS")
 
         gate_pass = {
             "pass_id": f"GP-{uuid.uuid4().hex[:5].upper()}",
@@ -333,7 +349,8 @@ def accept_sos(sos_id: str, req: AcceptSOSRequest | None = None):
         )
         conn.commit()
         updated = conn.execute("SELECT * FROM sos_requests WHERE sos_id = ?", (sos_id,)).fetchone()
-    return {"sos": row_to_sos(updated), "item": dict(item)}
+        updated_item = conn.execute("SELECT * FROM inventory WHERE id = ?", (item["id"],)).fetchone()
+    return {"sos": row_to_sos(updated), "item": dict(updated_item)}
 
 
 @app.post("/api/sos/{sos_id}/dispatch")
@@ -348,6 +365,25 @@ def dispatch_sos(sos_id: str):
         conn.commit()
         updated = conn.execute("SELECT * FROM sos_requests WHERE sos_id = ?", (sos_id,)).fetchone()
     return {"sos": row_to_sos(updated)}
+
+
+class GatePassPdfPayload(BaseModel):
+    sos: dict
+    item: dict
+
+
+@app.post("/api/gate-pass/pdf")
+def render_gate_pass_pdf_stateless(payload: GatePassPdfPayload):
+    """Render a Gate-Pass PDF directly from verified SOS/item state (serverless container fallback)."""
+    if not payload.sos.get("gate_pass"):
+        raise HTTPException(status_code=400, detail="Gate-Pass data missing")
+    pdf_bytes = build_gate_pass_pdf(payload.sos, payload.item)
+    pass_id = payload.sos["gate_pass"].get("pass_id", "GATE-PASS")
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename={pass_id}.pdf"},
+    )
 
 
 @app.get("/api/sos/{sos_id}/gate-pass/pdf")

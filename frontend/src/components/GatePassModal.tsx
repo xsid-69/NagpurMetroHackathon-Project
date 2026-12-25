@@ -1,7 +1,8 @@
 "use client";
 
 import { CheckCircle2, Download, Printer, ShieldCheck, X } from "lucide-react";
-import { getGatePassPdfUrl } from "@/lib/api";
+import { useEffect, useState } from "react";
+import { API_BASE, getGatePassPdfUrl } from "@/lib/api";
 import type { SOSRequest } from "@/lib/types";
 
 interface GatePassModalProps {
@@ -10,13 +11,55 @@ interface GatePassModalProps {
 }
 
 export function GatePassModal({ sos, onClose }: GatePassModalProps) {
+  const [downloading, setDownloading] = useState(false);
+
+  useEffect(() => {
+    if (!sos) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [sos, onClose]);
+
   if (!sos || !sos.gate_pass) return null;
 
   const gp = sos.gate_pass;
   const item = sos.item;
 
+  async function handleDownloadPdf() {
+    if (!sos || !sos.gate_pass) return;
+    setDownloading(true);
+    try {
+      let res = await fetch(getGatePassPdfUrl(sos.sos_id));
+      // Fallback to stateless PDF endpoint if serverless container rotated since approval
+      if (res.status === 404 && item) {
+        res = await fetch(`${API_BASE}/api/gate-pass/pdf`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sos, item }),
+        });
+      }
+      if (!res.ok) throw new Error("Failed to generate PDF");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${sos.gate_pass.pass_id}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } finally {
+      setDownloading(false);
+    }
+  }
+
   return (
     <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
       role="dialog"
       aria-modal="true"
@@ -150,15 +193,15 @@ export function GatePassModal({ sos, onClose }: GatePassModalProps) {
             <Printer className="h-4 w-4" />
             Print Slip
           </button>
-          <a
-            href={getGatePassPdfUrl(sos.sos_id)}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex cursor-pointer items-center gap-2 bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-blue-700"
+          <button
+            type="button"
+            disabled={downloading}
+            onClick={handleDownloadPdf}
+            className="inline-flex cursor-pointer items-center gap-2 bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
             <Download className="h-4 w-4" />
-            Download Official PDF
-          </a>
+            {downloading ? "Generating PDF..." : "Download Official PDF"}
+          </button>
         </div>
       </div>
     </div>

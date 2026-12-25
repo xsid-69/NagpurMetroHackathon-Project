@@ -13,9 +13,10 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { createSOS, matchParts } from "@/lib/api";
-import type { MatchItem, SOSRequest } from "@/lib/types";
+import type { InventoryItem, MatchItem, SOSRequest } from "@/lib/types";
 
 interface EngineerTabProps {
+  inventory: InventoryItem[];
   requests: SOSRequest[];
   onRefresh: () => Promise<void>;
   onOpenGatePass: (sos: SOSRequest) => void;
@@ -47,6 +48,7 @@ const FACTORIES = [
 ];
 
 export function EngineerTab({
+  inventory,
   requests,
   onRefresh,
   onOpenGatePass,
@@ -54,7 +56,8 @@ export function EngineerTab({
   const [requesterFactory, setRequesterFactory] = useState(FACTORIES[0]);
   const [queryText, setQueryText] = useState("");
   const [urgency, setUrgency] = useState<"CRITICAL" | "HIGH" | "NORMAL">("CRITICAL");
-  const [requestedQty, setRequestedQty] = useState(1);
+  const [qtyInput, setQtyInput] = useState("1");
+  const requestedQty = Math.max(1, Math.min(100, Number.parseInt(qtyInput, 10) || 1));
   const [matches, setMatches] = useState<MatchItem[]>([]);
   const [hasSearched, setHasSearched] = useState(false);
   const [searching, setSearching] = useState(false);
@@ -194,9 +197,10 @@ export function EngineerTab({
                     id="sos-qty"
                     type="number"
                     min={1}
-                    max={20}
-                    value={requestedQty}
-                    onChange={(e) => setRequestedQty(Math.max(1, Number(e.target.value) || 1))}
+                    max={100}
+                    value={qtyInput}
+                    onChange={(e) => setQtyInput(e.target.value)}
+                    onBlur={() => setQtyInput(String(requestedQty))}
                     className="w-full border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
                   />
                 </div>
@@ -305,7 +309,10 @@ export function EngineerTab({
           ) : (
             <div className="divide-y divide-slate-200">
               {matches.map((item, idx) => {
-                const stockOk = item.quantity >= requestedQty;
+                // Keep displayed stock synced with live inventory after supplier approvals
+                const liveItem = inventory.find((inv) => inv.id === item.id);
+                const liveQty = liveItem ? liveItem.quantity : item.quantity;
+                const stockOk = liveQty >= requestedQty;
                 return (
                   <div
                     key={item.id}
@@ -346,7 +353,7 @@ export function EngineerTab({
                               stockOk ? "font-bold text-emerald-700" : "font-bold text-red-700"
                             }
                           >
-                            {item.quantity} pcs
+                            {liveQty} pcs
                           </span>
                         </span>
                         <span className="font-mono">

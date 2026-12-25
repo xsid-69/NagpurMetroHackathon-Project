@@ -52,7 +52,8 @@ def regex_normalize_line(raw_line: str) -> dict[str, Any]:
 
     brand = "Generic Industrial"
     for key, label in KNOWN_BRANDS:
-        if re.search(rf"\b{re.escape(key)}\b", lower) or key in lower:
+        pattern = r"(?<!\w)l&t(?!\w)" if key == "l&t" else rf"\b{re.escape(key)}\b"
+        if re.search(pattern, lower):
             brand = label
             break
 
@@ -62,17 +63,25 @@ def regex_normalize_line(raw_line: str) -> dict[str, Any]:
             category = cat
             break
 
-    # Extract quantity like "4pcs", "10nos", "qty 5", "x6"
+    # Extract quantity like "4pcs", "10nos", "qty: 4", or "x6"
     qty = 1
-    qty_match = re.search(r"(?:qty[:\s]*|x\s*)?(\d+)\s*(?:pcs|nos|pc|units|ea)\b", lower)
+    qty_match = re.search(
+        r"(?:\b(?:qty|q)\s*[:=\-]?\s*(\d+)\b|\b(\d+)\s*(?:pcs|nos|pc|units|ea)\b|\bx\s*(\d+)\b)",
+        lower,
+    )
     if qty_match:
-        qty = max(1, int(qty_match.group(1)))
+        raw_qty = next((g for g in qty_match.groups() if g is not None), "1")
+        qty = max(1, int(raw_qty))
 
-    # Extract part number (alphanumeric with optional dashes/slashes, containing at least one digit)
+    # Extract part number while ignoring electrical/mechanical spec tokens like 3ph, 5/2, 24v, 1440rpm
+    spec_token_re = re.compile(
+        r"^(?:\d+(?:pcs|nos|pc|units|ea|v|dc|ac|ph|hp|kw|hz|rpm|a|ma|mm|cm|m|bar|psi)|\d+/\d+)$"
+    )
     tokens = re.findall(r"\b[A-Za-z0-9][A-Za-z0-9\-/]{2,}\b", cleaned)
     part_number = "STD-PART"
     for tok in tokens:
-        if any(c.isdigit() for c in tok) and not re.match(r"^\d+(pcs|nos|v|dc|ac|hp|rpm|a|mm)$", tok.lower()):
+        t_low = tok.lower()
+        if any(c.isdigit() for c in tok) and not spec_token_re.match(t_low):
             part_number = tok.upper()
             break
 

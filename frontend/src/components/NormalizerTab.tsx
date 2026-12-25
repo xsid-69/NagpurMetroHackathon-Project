@@ -19,7 +19,7 @@ export function NormalizerTab({ inventory, onRefresh }: NormalizerTabProps) {
   const [rawText, setRawText] = useState(DEFAULT_MESSY_ROWS);
   const [supplierName, setSupplierName] = useState("Vidarbha Precision Works");
   const [location, setLocation] = useState("Hingna MIDC, Plot C-14");
-  const [distanceKm, setDistanceKm] = useState(4.2);
+  const [distanceInput, setDistanceInput] = useState("4.2");
   const [results, setResults] = useState<NormalizedRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -30,12 +30,13 @@ export function NormalizerTab({ inventory, onRefresh }: NormalizerTabProps) {
     if (!rawText.trim()) return;
     setLoading(true);
     setError(null);
+    const parsedDistance = Math.min(200, Math.max(0.1, Number.parseFloat(distanceInput) || 4.2));
     try {
       const normalized = await normalizeInventory({
         raw_text: rawText,
         supplier_name: supplierName,
         location,
-        distance_km: distanceKm,
+        distance_km: parsedDistance,
       });
       setResults(normalized);
       await onRefresh();
@@ -119,8 +120,13 @@ export function NormalizerTab({ inventory, onRefresh }: NormalizerTabProps) {
                   type="number"
                   step="0.1"
                   min={0.5}
-                  value={distanceKm}
-                  onChange={(e) => setDistanceKm(Number(e.target.value) || 4.0)}
+                  value={distanceInput}
+                  onChange={(e) => setDistanceInput(e.target.value)}
+                  onBlur={() =>
+                    setDistanceInput(
+                      String(Math.min(200, Math.max(0.1, Number.parseFloat(distanceInput) || 4.2)))
+                    )
+                  }
                   className="w-full border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-700 focus:outline-none"
                 />
               </div>
