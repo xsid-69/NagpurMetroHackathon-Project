@@ -118,9 +118,30 @@ def regex_normalize_line(raw_line: str) -> dict[str, Any]:
     }
 
 
+MAX_LINES = 50
+MAX_QTY = 10000
+
+
+def _sanitize_item(raw: dict[str, Any], fallback_line: str, engine: str) -> dict[str, Any]:
+    """Validate and coerce an LLM-returned record so malformed JSON can never 500."""
+    try:
+        qty = max(1, min(MAX_QTY, int(raw.get("quantity", 1))))
+    except (TypeError, ValueError):
+        qty = 1
+    return {
+        "raw_entry": str(raw.get("raw_entry") or fallback_line)[:200],
+        "part_number": str(raw.get("part_number") or "STD-PART")[:40].upper(),
+        "brand": str(raw.get("brand") or "Generic Industrial")[:50],
+        "category": str(raw.get("category") or "Spare Part")[:50],
+        "normalized_name": str(raw.get("normalized_name") or fallback_line)[:160],
+        "quantity": qty,
+        "engine": engine,
+    }
+
+
 async def normalize_lines(raw_text: str) -> list[dict[str, Any]]:
     """Normalize messy spare-part lines using Groq LLM if configured, else regex fallback."""
-    lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
+    lines = [ln.strip()[:200] for ln in raw_text.splitlines() if ln.strip()][:MAX_LINES]
     if not lines:
         return []
 
@@ -148,9 +169,11 @@ async def normalize_lines(raw_text: str) -> list[dict[str, Any]]:
                     if match:
                         parsed = json.loads(match.group(0))
                         if isinstance(parsed, list) and len(parsed) == len(lines):
-                            for item in parsed:
-                                item["engine"] = "groq-llama-3.1"
-                            return parsed
+                            return [
+                                _sanitize_item(item, lines[idx], "groq-llama-3.1")
+                                for idx, item in enumerate(parsed)
+                                if isinstance(item, dict)
+                            ]
         except Exception:
             pass  # Fall back cleanly to deterministic regex parser
 

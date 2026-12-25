@@ -106,3 +106,114 @@ def test_golden_path_end_to_end():
         disp_res = client.post(f"/api/sos/{sos_id}/dispatch")
         assert disp_res.status_code == 200
         assert disp_res.json()["sos"]["status"] == "DISPATCHED"
+
+
+def test_emergency_imprest_voucher_flow(tmp_path, monkeypatch):
+    import main
+
+    monkeypatch.setattr(main, "DB_PATH", tmp_path / "voucher_test.db")
+    monkeypatch.setattr(main, "_DB_INITIALIZED", False)
+    main.init_db()
+
+    with TestClient(app) as client:
+        # 1. Non-CRITICAL breakdown must be rejected
+        non_crit = client.post(
+            "/api/sos/emergency-voucher",
+            json={
+                "query_text": "SKF 6205 bearing",
+                "urgency": "NORMAL",
+                "requested_qty": 1,
+                "unit_price_inr": 1500,
+            },
+        )
+        assert non_crit.status_code == 400
+
+        # 2. Over ₹10,000 cap must be rejected (routed to standard 48-hr PO)
+        over_cap = client.post(
+            "/api/sos/emergency-voucher",
+            json={
+                "query_text": "Siemens PLC module",
+                "urgency": "CRITICAL",
+                "requested_qty": 2,
+                "unit_price_inr": 6500,
+            },
+        )
+        assert over_cap.status_code == 400
+
+        # 3. CRITICAL & <= ₹10,000 auto-approves instantly
+        ok = client.post(
+            "/api/sos/emergency-voucher",
+            json={
+                "query_text": "SKF 6205 2RS bearing dealer pickup",
+                "dealer_name": "Nagpur Bearings & Hardware",
+                "urgency": "CRITICAL",
+                "requested_qty": 2,
+                "unit_price_inr": 1800,
+            },
+        )
+        assert ok.status_code == 200
+        sos = ok.json()["sos"]
+        assert sos["status"] == "AUTO_APPROVED_VOUCHER"
+        assert sos["gate_pass"]["pass_id"].startswith("VCH-")
+        assert sos["gate_pass"]["total_inr"] == 3600
+        assert sos["gate_pass"]["erp_status"] == "POST_FACTO_PO_DUE_48H"
+
+        # 4. PDF renders cleanly for dealer-direct voucher
+        pdf = client.get(f"/api/sos/{sos['sos_id']}/gate-pass/pdf")
+        assert pdf.status_code == 200
+        assert pdf.content[:4] == b"%PDF"
+
+        # 5. Post-facto ERP PO reconciliation closes the loop
+        rec = client.post(f"/api/sos/{sos['sos_id']}/reconcile")
+        assert rec.status_code == 200
+        assert rec.json()["sos"]["status"] == "RECONCILED"
+        assert rec.json()["sos"]["gate_pass"]["erp_status"] == "RECONCILED_IN_ERP"
+
+
+def test_reject_and_security_headers(tmp_path, monkeypatch):
+    import main
+
+    monkeypatch.setattr(main, "DB_PATH", tmp_path / "reject_test.db")
+    monkeypatch.setattr(main, "_DB_INITIALIZED", False)
+    main.init_db()
+
+    with TestClient(app) as client:
+        # Security headers present on API responses
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        assert health.headers["x-content-type-options"] == "nosniff"
+        assert health.headers["x-frame-options"] == "DENY"
+        assert health.headers["cache-control"] == "no-store"
+
+        # Rejecting a PENDING SOS frees its reserved stock immediately
+        inv = client.get("/api/inventory").json()["items"]
+        target = next(i for i in inv if i["quantity"] >= 1)
+        sos_id = client.post(
+            "/api/sos",
+            json={
+                "query_text": target["part_number"],
+                "urgency": "HIGH",
+                "requested_qty": target["quantity"],
+                "matched_inventory_id": target["id"],
+            },
+        ).json()["sos"]["sos_id"]
+
+        rej = client.post(f"/api/sos/{sos_id}/reject")
+        assert rej.status_code == 200
+        assert rej.json()["sos"]["status"] == "REJECTED"
+        assert rej.json()["sos"]["gate_pass"] is None
+
+        # Cannot reject twice
+        assert client.post(f"/api/sos/{sos_id}/reject").status_code == 400
+
+        # Same stock can now be requested again
+        retry = client.post(
+            "/api/sos",
+            json={
+                "query_text": target["part_number"],
+                "urgency": "CRITICAL",
+                "requested_qty": 1,
+                "matched_inventory_id": target["id"],
+            },
+        )
+        assert retry.status_code == 200

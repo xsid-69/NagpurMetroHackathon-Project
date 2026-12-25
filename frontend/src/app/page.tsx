@@ -2,7 +2,6 @@
 
 import {
   Activity,
-  Factory,
   FileSpreadsheet,
   RefreshCw,
   ShieldCheck,
@@ -12,11 +11,10 @@ import { useCallback, useEffect, useState } from "react";
 import { EngineerTab } from "@/components/EngineerTab";
 import { GatePassModal } from "@/components/GatePassModal";
 import { NormalizerTab } from "@/components/NormalizerTab";
-import { SupplierTab } from "@/components/SupplierTab";
 import { API_BASE, checkHealth, fetchInventory, fetchSOSList } from "@/lib/api";
 import type { DashboardKPIs, InventoryItem, SOSRequest } from "@/lib/types";
 
-type RoleTab = "engineer" | "normalizer" | "supplier";
+type RoleTab = "engineer" | "normalizer";
 
 const EMPTY_KPIS: DashboardKPIs = {
   total_parts_listed: 0,
@@ -54,6 +52,17 @@ export default function SparePulseConsole() {
 
   useEffect(() => {
     refreshData();
+    const timer = setInterval(() => {
+      if (!document.hidden) refreshData();
+    }, 3000);
+    const onVisible = () => {
+      if (!document.hidden) refreshData();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [refreshData]);
 
   return (
@@ -96,18 +105,18 @@ export default function SparePulseConsole() {
             </div>
           </div>
 
-          {/* 3-Tab Role Switcher (Zero Login Wall) */}
+          {/* 2-Tab Role Switcher (Supplier lives on standalone /supplier-gatepass window) */}
           <nav
             aria-label="Console Role Switcher"
-            className="grid grid-cols-3 border border-slate-300 bg-slate-100 p-0.5 lg:flex lg:items-center"
+            className="grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-100/90 p-1 lg:flex lg:items-center"
           >
             <button
               type="button"
               onClick={() => setActiveTab("engineer")}
-              className={`inline-flex cursor-pointer items-center justify-center gap-1.5 px-2 py-2 text-xs font-bold transition sm:gap-2 sm:px-3.5 sm:whitespace-nowrap ${
+              className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 py-2 text-xs font-semibold transition-all duration-200 active:scale-[0.98] sm:gap-2 sm:px-4 sm:whitespace-nowrap ${
                 activeTab === "engineer"
-                  ? "bg-slate-900 text-white"
-                  : "text-slate-700 hover:bg-white hover:text-slate-950"
+                  ? "bg-slate-900 text-white shadow-sm shadow-slate-900/15"
+                  : "text-slate-600 hover:bg-white hover:text-slate-950"
               }`}
             >
               <Wrench className="h-3.5 w-3.5 shrink-0" />
@@ -118,34 +127,15 @@ export default function SparePulseConsole() {
             <button
               type="button"
               onClick={() => setActiveTab("normalizer")}
-              className={`inline-flex cursor-pointer items-center justify-center gap-1.5 px-2 py-2 text-xs font-bold transition sm:gap-2 sm:px-3.5 sm:whitespace-nowrap ${
+              className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 py-2 text-xs font-semibold transition-all duration-200 active:scale-[0.98] sm:gap-2 sm:px-4 sm:whitespace-nowrap ${
                 activeTab === "normalizer"
-                  ? "bg-slate-900 text-white"
-                  : "text-slate-700 hover:bg-white hover:text-slate-950"
+                  ? "bg-slate-900 text-white shadow-sm shadow-slate-900/15"
+                  : "text-slate-600 hover:bg-white hover:text-slate-950"
               }`}
             >
               <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
               <span className="sm:hidden">Clean</span>
               <span className="hidden sm:inline">02 // Data Normalizer</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab("supplier")}
-              className={`inline-flex cursor-pointer items-center justify-center gap-1.5 px-2 py-2 text-xs font-bold transition sm:gap-2 sm:px-3.5 sm:whitespace-nowrap ${
-                activeTab === "supplier"
-                  ? "bg-slate-900 text-white"
-                  : "text-slate-700 hover:bg-white hover:text-slate-950"
-              }`}
-            >
-              <Factory className="h-3.5 w-3.5 shrink-0" />
-              <span className="sm:hidden">Pass</span>
-              <span className="hidden sm:inline">03 // Supplier Gate-Pass</span>
-              {kpis.pending_sos > 0 && (
-                <span className="bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-black text-slate-950 tabular-nums">
-                  {kpis.pending_sos}
-                </span>
-              )}
             </button>
           </nav>
 
@@ -253,26 +243,20 @@ export default function SparePulseConsole() {
         </section>
 
         {/* Active Role Screen */}
-        {activeTab === "engineer" && (
-          <EngineerTab
-            inventory={inventory}
-            requests={requests}
-            onRefresh={refreshData}
-            onOpenGatePass={(sos) => setSelectedGatePass(sos)}
-          />
-        )}
+        <div key={activeTab} className="animate-fade-up">
+          {activeTab === "engineer" && (
+            <EngineerTab
+              inventory={inventory}
+              requests={requests}
+              onRefresh={refreshData}
+              onOpenGatePass={(sos) => setSelectedGatePass(sos)}
+            />
+          )}
 
-        {activeTab === "normalizer" && (
-          <NormalizerTab inventory={inventory} onRefresh={refreshData} />
-        )}
-
-        {activeTab === "supplier" && (
-          <SupplierTab
-            requests={requests}
-            onRefresh={refreshData}
-            onOpenGatePass={(sos) => setSelectedGatePass(sos)}
-          />
-        )}
+          {activeTab === "normalizer" && (
+            <NormalizerTab inventory={inventory} onRefresh={refreshData} />
+          )}
+        </div>
       </main>
 
       {/* Footer */}

@@ -1,15 +1,16 @@
 """SparePulse FastAPI Backend — Team PIXEL PIRATES (Junction 2027, Problem 2)."""
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 from typing import Literal
 import uuid
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
@@ -22,16 +23,32 @@ BASE_DIR = Path(__file__).resolve().parent
 # shortcut: Vercel Serverless Functions mount source read-only and reset /tmp across cold starts; move to managed Postgres (e.g. Neon) if multi-container durability is needed beyond the hackathon demo.
 DB_PATH = Path("/tmp/sparepulse.db") if os.getenv("VERCEL") else (BASE_DIR / "sparepulse.db")
 SEED_PATH = BASE_DIR / "seed_data.json"
+IMPREST_CAP_INR = 10000
+DEALER_DIRECT_ID = "DEALER-DIRECT"
 _DB_INITIALIZED = False
 
 
-def get_conn() -> sqlite3.Connection:
-    """Open a SQLite connection, ensuring schema and 20-SKU seed data exist first."""
+@contextmanager
+def get_conn():
+    """Open a SQLite connection with busy timeout, commit cleanly, and always close the handle."""
     if not _DB_INITIALIZED or not DB_PATH.exists():
         init_db()
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=5.0)
     conn.row_factory = sqlite3.Row
-    return conn
+    conn.execute("PRAGMA busy_timeout = 3000")
+    try:
+        yield conn
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _safe_filename(raw_id: str) -> str:
+    """Strip unsafe characters to prevent HTTP header / filename injection."""
+    cleaned = re.sub(r"[^A-Za-z0-9\-_]", "", str(raw_id or ""))[:40]
+    return cleaned or "GATE-PASS"
 
 
 def init_db() -> None:
@@ -115,38 +132,90 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+_raw_origins = os.getenv(
+    "CORS_ORIGINS",
+    "http://localhost:3000,http://127.0.0.1:3000,https://sparepulse-vidarbha.vercel.app",
+)
+ALLOWED_ORIGINS = [o.strip() for o in _raw_origins.split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type"],
 )
 
 
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """Attach baseline security headers and prevent stale caching on live API data."""
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
+
 class NormalizeRequest(BaseModel):
-    raw_text: str = Field(..., min_length=2)
-    supplier_name: str = "Hingna Precision Components"
-    location: str = "Hingna MIDC, Plot F-19"
+    raw_text: str = Field(..., min_length=2, max_length=8000)
+    supplier_name: str = Field(default="Hingna Precision Components", min_length=2, max_length=120)
+    location: str = Field(default="Hingna MIDC, Plot F-19", min_length=2, max_length=120)
     distance_km: float = Field(default=3.8, ge=0.1, le=200.0)
     save_to_inventory: bool = True
 
 
 class MatchRequest(BaseModel):
-    query_text: str = Field(..., min_length=2)
+    query_text: str = Field(..., min_length=2, max_length=200)
     limit: int = Field(default=5, ge=1, le=20)
 
 
 class CreateSOSRequest(BaseModel):
-    requester_factory: str = Field(default="Apex Agro Processing Unit (Hingna MIDC)")
-    query_text: str = Field(..., min_length=2)
+    requester_factory: str = Field(
+        default="Apex Agro Processing Unit (Hingna MIDC)", min_length=2, max_length=120
+    )
+    query_text: str = Field(..., min_length=2, max_length=200)
     urgency: Literal["CRITICAL", "HIGH", "NORMAL"] = "CRITICAL"
     requested_qty: int = Field(default=1, ge=1, le=100)
-    matched_inventory_id: str
+    matched_inventory_id: str = Field(..., min_length=2, max_length=40)
 
 
 class AcceptSOSRequest(BaseModel):
-    terms: str = "Emergency Loan / 48-Hr Replacement"
+    terms: str = Field(default="Emergency Loan / 48-Hr Replacement", min_length=2, max_length=120)
+
+
+class EmergencyVoucherRequest(BaseModel):
+    requester_factory: str = Field(
+        default="Apex Agro Processing Unit (Hingna MIDC)", min_length=2, max_length=120
+    )
+    query_text: str = Field(..., min_length=2, max_length=200)
+    dealer_name: str = Field(
+        default="Nagpur Bearings & Hardware (CA Road)", min_length=2, max_length=120
+    )
+    urgency: Literal["CRITICAL", "HIGH", "NORMAL"] = "CRITICAL"
+    requested_qty: int = Field(default=1, ge=1, le=100)
+    unit_price_inr: int = Field(..., ge=1, le=1000000)
+
+
+def dealer_item_stub(sos: dict) -> dict:
+    """Build a minimal display item for dealer-direct imprest vouchers."""
+    gp = sos.get("gate_pass") or {}
+    return {
+        "id": DEALER_DIRECT_ID,
+        "raw_entry": sos["query_text"],
+        "part_number": "DEALER-DIRECT",
+        "brand": "External Dealer",
+        "category": "Emergency Imprest Purchase",
+        "normalized_name": sos["query_text"],
+        "quantity": sos.get("requested_qty", 1),
+        "unit_value_inr": gp.get("unit_price_inr", 0),
+        "supplier_name": gp.get("dealer_name", "External Dealer"),
+        "location": gp.get("pickup_location", "Local Dealer Counter"),
+        "distance_km": 0.0,
+        "status": "DEALER_DIRECT",
+    }
 
 
 def row_to_sos(row: sqlite3.Row) -> dict:
@@ -287,10 +356,15 @@ def list_sos():
     for row in sos_rows:
         s = row_to_sos(row)
         item = inv_map.get(s["matched_inventory_id"])
+        if not item and s["matched_inventory_id"] == DEALER_DIRECT_ID:
+            item = dealer_item_stub(s)
         s["item"] = item
-        if s["status"] in ("ACCEPTED", "DISPATCHED"):
+        if s["status"] in ("ACCEPTED", "DISPATCHED", "AUTO_APPROVED_VOUCHER", "RECONCILED"):
             accepted_count += 1
-            if item:
+            gp = s.get("gate_pass") or {}
+            if gp.get("voucher_type") == "IMPREST_UPI":
+                unlocked_inr += gp.get("total_inr", 0)
+            elif item:
                 unlocked_inr += item.get("unit_value_inr", 500) * s.get("requested_qty", 1)
         enriched.append(s)
 
@@ -306,6 +380,83 @@ def list_sos():
             "approved_passes": accepted_count,
         },
     }
+
+
+@app.post("/api/sos/emergency-voucher")
+def create_emergency_voucher(req: EmergencyVoucherRequest):
+    """Auto-approve a CRITICAL dealer-direct purchase under the ₹10,000 imprest cap."""
+    total_inr = req.unit_price_inr * req.requested_qty
+    if req.urgency != "CRITICAL":
+        raise HTTPException(
+            status_code=400,
+            detail="Only CRITICAL breakdowns qualify for auto-approved imprest vouchers. Route HIGH/NORMAL orders via standard 48-hr PO.",
+        )
+    if total_inr > IMPREST_CAP_INR:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Total ₹{total_inr:,} exceeds ₹{IMPREST_CAP_INR:,} auto-approval imprest cap — routed to standard 48-hr manager PO.",
+        )
+
+    sos_id = f"SOS-2027-{uuid.uuid4().hex[:4].upper()}"
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    gate_pass = {
+        "pass_id": f"VCH-{uuid.uuid4().hex[:5].upper()}",
+        "issued_at": now,
+        "pickup_location": f"{req.dealer_name} (Petty-Cash / UPI Counter)",
+        "authorized_qty": req.requested_qty,
+        "terms": "Petty-Cash / UPI Imprest Auto-Approval (Post-Facto PO in 48 hrs)",
+        "voucher_type": "IMPREST_UPI",
+        "dealer_name": req.dealer_name,
+        "unit_price_inr": req.unit_price_inr,
+        "total_inr": total_inr,
+        "cap_inr": IMPREST_CAP_INR,
+        "erp_status": "POST_FACTO_PO_DUE_48H",
+    }
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO sos_requests (
+                sos_id, requester_factory, query_text, urgency, requested_qty,
+                matched_inventory_id, status, gate_pass_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'AUTO_APPROVED_VOUCHER', ?, ?)
+            """,
+            (
+                sos_id,
+                req.requester_factory,
+                req.query_text.strip(),
+                req.urgency,
+                req.requested_qty,
+                DEALER_DIRECT_ID,
+                json.dumps(gate_pass),
+                now,
+            ),
+        )
+        conn.commit()
+        created = conn.execute("SELECT * FROM sos_requests WHERE sos_id = ?", (sos_id,)).fetchone()
+    sos_dict = row_to_sos(created)
+    return {"sos": sos_dict, "item": dealer_item_stub(sos_dict)}
+
+
+@app.post("/api/sos/{sos_id}/reconcile")
+def reconcile_voucher(sos_id: str):
+    """Mark an auto-approved imprest voucher as reconciled with a post-facto ERP PO."""
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM sos_requests WHERE sos_id = ?", (sos_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="SOS request not found")
+        if row["status"] != "AUTO_APPROVED_VOUCHER":
+            raise HTTPException(status_code=400, detail="Only AUTO_APPROVED_VOUCHER requests can be reconciled")
+        gp = json.loads(row["gate_pass_json"]) if row["gate_pass_json"] else {}
+        gp["erp_status"] = "RECONCILED_IN_ERP"
+        gp["reconciled_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        conn.execute(
+            "UPDATE sos_requests SET status = 'RECONCILED', gate_pass_json = ? WHERE sos_id = ?",
+            (json.dumps(gp), sos_id),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM sos_requests WHERE sos_id = ?", (sos_id,)).fetchone()
+    sos_dict = row_to_sos(updated)
+    return {"sos": sos_dict, "item": dealer_item_stub(sos_dict)}
 
 
 @app.post("/api/sos/{sos_id}/accept")
@@ -353,6 +504,25 @@ def accept_sos(sos_id: str, req: AcceptSOSRequest | None = None):
     return {"sos": row_to_sos(updated), "item": dict(updated_item)}
 
 
+@app.post("/api/sos/{sos_id}/reject")
+def reject_sos(sos_id: str):
+    """Reject a pending SOS request, immediately releasing its reserved stock back to the pool."""
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        sos = conn.execute("SELECT * FROM sos_requests WHERE sos_id = ?", (sos_id,)).fetchone()
+        if not sos:
+            raise HTTPException(status_code=404, detail="SOS request not found")
+        if sos["status"] != "PENDING":
+            raise HTTPException(status_code=400, detail=f"SOS is already {sos['status']}")
+        conn.execute(
+            "UPDATE sos_requests SET status = 'REJECTED', gate_pass_json = NULL WHERE sos_id = ?",
+            (sos_id,),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM sos_requests WHERE sos_id = ?", (sos_id,)).fetchone()
+    return {"sos": row_to_sos(updated)}
+
+
 @app.post("/api/sos/{sos_id}/dispatch")
 def dispatch_sos(sos_id: str):
     with get_conn() as conn:
@@ -378,7 +548,7 @@ def render_gate_pass_pdf_stateless(payload: GatePassPdfPayload):
     if not payload.sos.get("gate_pass"):
         raise HTTPException(status_code=400, detail="Gate-Pass data missing")
     pdf_bytes = build_gate_pass_pdf(payload.sos, payload.item)
-    pass_id = payload.sos["gate_pass"].get("pass_id", "GATE-PASS")
+    pass_id = _safe_filename(payload.sos["gate_pass"].get("pass_id", "GATE-PASS"))
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -395,12 +565,17 @@ def download_gate_pass_pdf(sos_id: str):
         sos = row_to_sos(sos_row)
         if not sos.get("gate_pass"):
             raise HTTPException(status_code=400, detail="Gate-Pass not yet issued for this SOS")
-        item_row = conn.execute("SELECT * FROM inventory WHERE id = ?", (sos["matched_inventory_id"],)).fetchone()
-        if not item_row:
-            raise HTTPException(status_code=404, detail="Inventory item not found")
-    pdf_bytes = build_gate_pass_pdf(sos, dict(item_row))
+        if sos["matched_inventory_id"] == DEALER_DIRECT_ID:
+            item = dealer_item_stub(sos)
+        else:
+            item_row = conn.execute("SELECT * FROM inventory WHERE id = ?", (sos["matched_inventory_id"],)).fetchone()
+            if not item_row:
+                raise HTTPException(status_code=404, detail="Inventory item not found")
+            item = dict(item_row)
+    pdf_bytes = build_gate_pass_pdf(sos, item)
+    pass_id = _safe_filename(sos["gate_pass"]["pass_id"])
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f"attachment; filename={sos['gate_pass']['pass_id']}.pdf"},
+        headers={"Content-Disposition": f"attachment; filename={pass_id}.pdf"},
     )

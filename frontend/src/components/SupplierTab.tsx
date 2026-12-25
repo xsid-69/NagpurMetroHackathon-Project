@@ -1,8 +1,8 @@
 "use client";
 
-import { CheckCircle2, FileCheck2, PackageCheck, ShieldAlert, Truck } from "lucide-react";
+import { CheckCircle2, FileCheck2, PackageCheck, ShieldAlert, Truck, XCircle } from "lucide-react";
 import { useState } from "react";
-import { acceptSOS, dispatchSOS } from "@/lib/api";
+import { acceptSOS, dispatchSOS, reconcileVoucher, rejectSOS } from "@/lib/api";
 import type { SOSRequest } from "@/lib/types";
 
 interface SupplierTabProps {
@@ -44,6 +44,19 @@ export function SupplierTab({
     }
   }
 
+  async function handleReject(sosId: string) {
+    setBusyId(sosId);
+    setError(null);
+    try {
+      await rejectSOS(sosId);
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to reject SOS");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function handleDispatch(sosId: string) {
     setBusyId(sosId);
     setError(null);
@@ -52,6 +65,19 @@ export function SupplierTab({
       await onRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to mark dispatched");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleReconcile(sosId: string) {
+    setBusyId(sosId);
+    setError(null);
+    try {
+      await reconcileVoucher(sosId);
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to reconcile ERP PO");
     } finally {
       setBusyId(null);
     }
@@ -66,38 +92,37 @@ export function SupplierTab({
       )}
 
       {/* Pending SOS Pings */}
-      <section className="border border-slate-300 bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+      <section className="overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-xs shadow-slate-900/[0.03]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-50/70 px-5 py-3.5">
           <div className="flex items-center gap-2">
             <ShieldAlert className="h-4 w-4 text-amber-600" />
-            <h2 className="text-sm font-bold tracking-tight text-slate-900 uppercase">
-              Incoming Emergency SOS Pings ({pendingList.length} Pending)
+            <h2 className="text-sm font-semibold tracking-tight text-slate-900">
+              Pending requests ({pendingList.length})
             </h2>
           </div>
           <span className="font-mono text-[11px] text-slate-500">
-            APPROVAL WORKFLOW: PENDING → ACCEPTED → DISPATCHED
+            Pending → Accepted → Dispatched
           </span>
         </div>
 
         {pendingList.length === 0 ? (
-          <div className="p-10 text-center">
-            <p className="text-sm font-semibold text-slate-800">
-              No pending SOS pings in queue.
+          <div className="px-6 py-12 text-center">
+            <p className="text-sm font-medium text-slate-800">
+              All caught up — no pending requests.
             </p>
-            <p className="mt-1 text-xs text-slate-600">
-              Switch to <strong>01 // Engineer SOS</strong>, click a sample breakdown, and send an
-              SOS ping to test supplier approval and Gate-Pass generation.
+            <p className="mt-1 text-xs text-slate-500">
+              New emergency SOS pings will appear here as soon as an engineer submits one.
             </p>
           </div>
         ) : (
-          <div className="divide-y divide-slate-200">
+          <div className="divide-y divide-slate-100">
             {pendingList.map((sos) => {
               const availableQty = sos.item?.quantity ?? 0;
               const qtyValid = availableQty >= sos.requested_qty;
               return (
                 <div
                   key={sos.sos_id}
-                  className="flex flex-col justify-between gap-5 p-5 lg:flex-row lg:items-center"
+                  className="flex flex-col justify-between gap-5 p-5 transition-colors duration-150 hover:bg-slate-50/60 lg:flex-row lg:items-center"
                 >
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
@@ -145,7 +170,7 @@ export function SupplierTab({
                       onChange={(e) =>
                         setTermsMap((prev) => ({ ...prev, [sos.sos_id]: e.target.value }))
                       }
-                      className="border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 focus:border-blue-700 focus:outline-none"
+                      className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 transition-colors hover:border-slate-300 focus:border-slate-900 focus:outline-none"
                     >
                       {TERMS_OPTIONS.map((t) => (
                         <option key={t} value={t}>
@@ -156,14 +181,24 @@ export function SupplierTab({
 
                     <button
                       type="button"
+                      disabled={busyId === sos.sos_id}
+                      onClick={() => handleReject(sos.sos_id)}
+                      className="inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm font-semibold text-red-700 transition-all duration-200 hover:bg-red-100 focus-visible:outline-2 focus-visible:outline-red-600 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <XCircle className="h-4 w-4" />
+                      Reject
+                    </button>
+
+                    <button
+                      type="button"
                       disabled={!qtyValid || busyId === sos.sos_id}
                       onClick={() => handleAccept(sos)}
-                      className="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-300"
+                      className="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition-all duration-200 hover:bg-emerald-800 focus-visible:outline-2 focus-visible:outline-emerald-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-slate-300"
                     >
                       <PackageCheck className="h-4 w-4" />
                       {busyId === sos.sos_id
-                        ? "Issuing Pass..."
-                        : "Approve & Issue Gate-Pass"}
+                        ? "Issuing pass..."
+                        : "Approve & issue pass"}
                     </button>
                   </div>
                 </div>
@@ -174,38 +209,42 @@ export function SupplierTab({
       </section>
 
       {/* Issued Digital Gate-Passes */}
-      <section className="border border-slate-300 bg-white">
-        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+      <section className="overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-xs shadow-slate-900/[0.03]">
+        <div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-50/70 px-5 py-3.5">
           <div className="flex items-center gap-2">
             <CheckCircle2 className="h-4 w-4 text-emerald-700" />
-            <h2 className="text-sm font-bold tracking-tight text-slate-900 uppercase">
-              Issued Digital Gate-Passes ({processedList.length})
+            <h2 className="text-sm font-semibold tracking-tight text-slate-900">
+              Issued passes &amp; vouchers ({processedList.length})
             </h2>
           </div>
         </div>
 
         {processedList.length === 0 ? (
-          <div className="p-8 text-center text-xs text-slate-500">
-            Approved Gate-Passes will appear here with security verification and PDF export.
+          <div className="p-10 text-center text-xs text-slate-500">
+            Approved gate passes will appear here with printable PDF export.
           </div>
         ) : (
-          <div className="divide-y divide-slate-200">
+          <div className="divide-y divide-slate-100">
             {processedList.map((sos) => (
               <div
                 key={sos.sos_id}
-                className="flex flex-col justify-between gap-4 p-5 sm:flex-row sm:items-center"
+                className="flex flex-col justify-between gap-4 p-5 transition-colors duration-150 hover:bg-slate-50/60 sm:flex-row sm:items-center"
               >
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="border border-emerald-300 bg-emerald-50 px-2 py-0.5 font-mono text-xs font-bold text-emerald-900">
-                      {sos.gate_pass?.pass_id}
-                    </span>
+                    {sos.gate_pass?.pass_id && (
+                      <span className="border border-emerald-300 bg-emerald-50 px-2 py-0.5 font-mono text-xs font-bold text-emerald-900">
+                        {sos.gate_pass.pass_id}
+                      </span>
+                    )}
                     <span className="font-mono text-xs font-semibold text-slate-700">
                       {sos.sos_id}
                     </span>
                     <span
                       className={`px-2 py-0.5 font-mono text-[11px] font-bold ${
-                        sos.status === "DISPATCHED"
+                        sos.status === "REJECTED"
+                          ? "bg-red-100 text-red-800"
+                          : sos.status === "DISPATCHED"
                           ? "bg-blue-100 text-blue-800"
                           : "bg-emerald-100 text-emerald-800"
                       }`}
@@ -218,8 +257,8 @@ export function SupplierTab({
                   </p>
                   <p className="text-xs text-slate-600">
                     To: <strong>{sos.requester_factory}</strong> · Qty:{" "}
-                    <span className="font-mono font-semibold">{sos.requested_qty}</span> · Terms:{" "}
-                    {sos.gate_pass?.terms}
+                    <span className="font-mono font-semibold">{sos.requested_qty}</span>
+                    {sos.gate_pass?.terms ? ` · Terms: ${sos.gate_pass.terms}` : " · Declined — stock released"}
                   </p>
                 </div>
 
@@ -229,20 +268,35 @@ export function SupplierTab({
                       type="button"
                       disabled={busyId === sos.sos_id}
                       onClick={() => handleDispatch(sos.sos_id)}
-                      className="inline-flex cursor-pointer items-center gap-1.5 border border-blue-700 bg-white px-3 py-2 text-xs font-semibold text-blue-800 transition hover:bg-blue-50"
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-800 transition-all duration-200 hover:bg-blue-100 focus-visible:outline-2 focus-visible:outline-blue-700 active:scale-[0.98]"
                     >
                       <Truck className="h-3.5 w-3.5" />
-                      Mark Dispatched
+                      Mark dispatched
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => onOpenGatePass(sos)}
-                    className="inline-flex cursor-pointer items-center gap-1.5 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-800"
-                  >
-                    <FileCheck2 className="h-3.5 w-3.5" />
-                    View / Print Gate-Pass
-                  </button>
+                  {sos.status === "AUTO_APPROVED_VOUCHER" && (
+                    <button
+                      type="button"
+                      disabled={busyId === sos.sos_id}
+                      onClick={() => handleReconcile(sos.sos_id)}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 transition-all duration-200 hover:bg-amber-100 focus-visible:outline-2 focus-visible:outline-amber-700 active:scale-[0.98]"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Reconcile PO
+                    </button>
+                  )}
+                  {sos.gate_pass && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenGatePass(sos)}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition-all duration-200 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-slate-900 active:scale-[0.98]"
+                    >
+                      <FileCheck2 className="h-3.5 w-3.5" />
+                      {sos.gate_pass.voucher_type === "IMPREST_UPI"
+                        ? "View voucher"
+                        : "View gate pass"}
+                    </button>
+                  )}
                 </div>
               </div>
             ))}

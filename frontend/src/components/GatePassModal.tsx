@@ -26,6 +26,7 @@ export function GatePassModal({ sos, onClose }: GatePassModalProps) {
 
   const gp = sos.gate_pass;
   const item = sos.item;
+  const isVoucher = gp.voucher_type === "IMPREST_UPI";
 
   async function handleDownloadPdf() {
     if (!sos || !sos.gate_pass) return;
@@ -73,7 +74,7 @@ export function GatePassModal({ sos, onClose }: GatePassModalProps) {
               Junction 2027 // Vidarbha Emergency Spare-Part Clearance
             </p>
             <h2 id="gate-pass-title" className="mt-1 text-xl font-bold tracking-tight">
-              Official Digital Gate-Pass
+              {isVoucher ? "Emergency Imprest Voucher" : "Official Digital Gate-Pass"}
             </h2>
           </div>
           <div className="flex items-center gap-3">
@@ -155,13 +156,23 @@ export function GatePassModal({ sos, onClose }: GatePassModalProps) {
               </div>
               <div>
                 <p className="font-mono text-[10px] font-semibold text-slate-500 uppercase">
-                  Distance
+                  {isVoucher ? "Imprest Total" : "Distance"}
                 </p>
                 <p className="mt-0.5 font-mono text-lg font-bold tabular-nums text-slate-900">
-                  {item ? `${item.distance_km} KM` : "LOCAL"}
+                  {isVoucher
+                    ? `₹${(gp.total_inr ?? 0).toLocaleString("en-IN")}`
+                    : item
+                    ? `${item.distance_km} KM`
+                    : "LOCAL"}
                 </p>
               </div>
             </div>
+            {isVoucher && (
+              <div className="border border-amber-300 bg-amber-50 px-3 py-2 font-mono text-[11px] font-semibold text-amber-900">
+                ERP: {gp.erp_status || "POST_FACTO_PO_DUE_48H"} · CAP: ₹
+                {(gp.cap_inr ?? 10000).toLocaleString("en-IN")}
+              </div>
+            )}
             <div>
               <p className="font-mono text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
                 Issued Timestamp (UTC)

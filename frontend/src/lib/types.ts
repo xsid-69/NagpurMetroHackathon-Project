@@ -24,6 +24,13 @@ export interface GatePass {
   pickup_location: string;
   authorized_qty: number;
   terms: string;
+  voucher_type?: "IMPREST_UPI";
+  dealer_name?: string;
+  unit_price_inr?: number;
+  total_inr?: number;
+  cap_inr?: number;
+  erp_status?: "POST_FACTO_PO_DUE_48H" | "RECONCILED_IN_ERP";
+  reconciled_at?: string;
 }
 
 export interface SOSRequest {
@@ -33,7 +40,13 @@ export interface SOSRequest {
   urgency: "CRITICAL" | "HIGH" | "NORMAL";
   requested_qty: number;
   matched_inventory_id: string;
-  status: "PENDING" | "ACCEPTED" | "DISPATCHED";
+  status:
+    | "PENDING"
+    | "ACCEPTED"
+    | "REJECTED"
+    | "DISPATCHED"
+    | "AUTO_APPROVED_VOUCHER"
+    | "RECONCILED";
   gate_pass: GatePass | null;
   created_at: string;
   item?: InventoryItem | null;

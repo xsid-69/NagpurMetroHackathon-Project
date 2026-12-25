@@ -109,9 +109,46 @@ export async function acceptSOS(
   );
 }
 
+export async function rejectSOS(sosId: string): Promise<{ sos: SOSRequest }> {
+  return request<{ sos: SOSRequest }>(
+    `/api/sos/${encodeURIComponent(sosId)}/reject`,
+    {
+      method: "POST",
+    }
+  );
+}
+
 export async function dispatchSOS(sosId: string): Promise<{ sos: SOSRequest }> {
   return request<{ sos: SOSRequest }>(
     `/api/sos/${encodeURIComponent(sosId)}/dispatch`,
+    {
+      method: "POST",
+    }
+  );
+}
+
+export async function createEmergencyVoucher(payload: {
+  requester_factory: string;
+  query_text: string;
+  dealer_name: string;
+  urgency: "CRITICAL" | "HIGH" | "NORMAL";
+  requested_qty: number;
+  unit_price_inr: number;
+}): Promise<{ sos: SOSRequest; item: InventoryItem }> {
+  return request<{ sos: SOSRequest; item: InventoryItem }>(
+    "/api/sos/emergency-voucher",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function reconcileVoucher(
+  sosId: string
+): Promise<{ sos: SOSRequest; item: InventoryItem }> {
+  return request<{ sos: SOSRequest; item: InventoryItem }>(
+    `/api/sos/${encodeURIComponent(sosId)}/reconcile`,
     {
       method: "POST",
     }

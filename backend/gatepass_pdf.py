@@ -15,6 +15,7 @@ def build_gate_pass_pdf(sos: dict[str, Any], item: dict[str, Any]) -> bytes:
     c = canvas.Canvas(buf, pagesize=A4)
     width, height = A4
     gp = sos["gate_pass"]
+    is_voucher = gp.get("voucher_type") == "IMPREST_UPI"
 
     # Header banner
     c.setFillColor(colors.HexColor("#0F172A"))
@@ -26,10 +27,10 @@ def build_gate_pass_pdf(sos: dict[str, Any], item: dict[str, Any]) -> bytes:
 
     c.setFillColor(colors.white)
     c.setFont("Helvetica-Bold", 20)
-    c.drawString(20 * mm, height - 23 * mm, "OFFICIAL DIGITAL GATE-PASS")
+    c.drawString(20 * mm, height - 23 * mm, "EMERGENCY IMPREST VOUCHER" if is_voucher else "OFFICIAL DIGITAL GATE-PASS")
 
     c.setFont("Helvetica", 10)
-    c.drawRightString(width - 20 * mm, height - 23 * mm, f"PASS ID: {gp['pass_id']}")
+    c.drawRightString(width - 20 * mm, height - 23 * mm, f"{'VOUCHER' if is_voucher else 'PASS'} ID: {gp['pass_id']}")
 
     # Status pill
     y = height - 50 * mm
@@ -42,7 +43,7 @@ def build_gate_pass_pdf(sos: dict[str, Any], item: dict[str, Any]) -> bytes:
 
     # Details grid
     rows = [
-        ("Issuing Supplier / Plant", item["supplier_name"]),
+        ("Issuing Supplier / Dealer", item["supplier_name"]),
         ("Pickup Location", gp["pickup_location"]),
         ("Receiving Factory", sos["requester_factory"]),
         ("Authorized Part", item["normalized_name"]),
@@ -51,6 +52,9 @@ def build_gate_pass_pdf(sos: dict[str, Any], item: dict[str, Any]) -> bytes:
         ("Dispatch Terms", gp["terms"]),
         ("Issued At (UTC)", gp["issued_at"]),
     ]
+    if is_voucher:
+        rows.append(("Authorized Imprest Total", f"INR {gp.get('total_inr', 0):,}  (Cap: INR {gp.get('cap_inr', 10000):,})"))
+        rows.append(("ERP Reconciliation Status", gp.get("erp_status", "POST_FACTO_PO_DUE_48H")))
 
     y -= 20 * mm
     c.setFont("Helvetica-Bold", 12)

@@ -10,9 +10,10 @@ import {
   Search,
   Send,
   Wrench,
+  Zap,
 } from "lucide-react";
 import { useState } from "react";
-import { createSOS, matchParts } from "@/lib/api";
+import { createEmergencyVoucher, createSOS, matchParts } from "@/lib/api";
 import type { InventoryItem, MatchItem, SOSRequest } from "@/lib/types";
 
 interface EngineerTabProps {
@@ -62,9 +63,47 @@ export function EngineerTab({
   const [hasSearched, setHasSearched] = useState(false);
   const [searching, setSearching] = useState(false);
   const [sendingId, setSendingId] = useState<string | null>(null);
+  const [dealerName, setDealerName] = useState("Nagpur Bearings & Hardware (CA Road)");
+  const [unitPriceInput, setUnitPriceInput] = useState("1800");
+  const [voucherBusy, setVoucherBusy] = useState(false);
+  const [voucherFeedback, setVoucherFeedback] = useState<{
+    type: "ok" | "err";
+    text: string;
+  } | null>(null);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(
     null
   );
+  const unitPriceInr = Math.max(0, Number.parseInt(unitPriceInput, 10) || 0);
+  const voucherTotalInr = unitPriceInr * requestedQty;
+  const underImprestCap = urgency === "CRITICAL" && voucherTotalInr > 0 && voucherTotalInr <= 10000;
+
+  async function handleIssueVoucher() {
+    setVoucherBusy(true);
+    setVoucherFeedback(null);
+    try {
+      const res = await createEmergencyVoucher({
+        requester_factory: requesterFactory,
+        query_text: queryText.trim() || "Emergency Dealer-Direct Spare Part",
+        dealer_name: dealerName.trim() || "Nagpur Bearings & Hardware (CA Road)",
+        urgency,
+        requested_qty: requestedQty,
+        unit_price_inr: Math.max(1, unitPriceInr),
+      });
+      await onRefresh();
+      setVoucherFeedback({
+        type: "ok",
+        text: `Auto-approved ${res.sos.gate_pass?.pass_id} for ₹${voucherTotalInr.toLocaleString("en-IN")} (Petty-Cash / UPI). Post-facto PO due in 48 hrs.`,
+      });
+      onOpenGatePass({ ...res.sos, item: res.item });
+    } catch (err) {
+      setVoucherFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : "Voucher blocked by imprest policy",
+      });
+    } finally {
+      setVoucherBusy(false);
+    }
+  }
 
   async function runSearch(textToSearch: string) {
     const trimmed = textToSearch.trim();
@@ -105,7 +144,7 @@ export function EngineerTab({
       await onRefresh();
       setFeedback({
         type: "ok",
-        text: `SOS ${res.sos.sos_id} broadcast to ${item.supplier_name} (${item.distance_km} km away). Switch to "03 // Supplier Gate-Pass" tab to approve & issue Gate-Pass.`,
+        text: `SOS ${res.sos.sos_id} sent to ${item.supplier_name} (${item.distance_km} km away). Awaiting approval on /supplier-gatepass.`,
       });
     } catch (err) {
       setFeedback({
@@ -383,6 +422,101 @@ export function EngineerTab({
             </div>
           )}
         </section>
+
+        {/* Emergency Dealer Imprest Voucher (≤ ₹10,000 Auto-Approval) */}
+        <section
+          className={`border bg-white ${
+            hasSearched && matches.length === 0 ? "border-amber-500 ring-1 ring-amber-400" : "border-slate-300"
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-5 py-3">
+            <div className="flex items-center gap-2">
+              <Zap className="h-4 w-4 text-amber-600" />
+              <h3 className="text-sm font-bold tracking-tight text-slate-900 uppercase">
+                No Neighbor Stock? Emergency Dealer Voucher
+              </h3>
+            </div>
+            <span className="border border-amber-300 bg-amber-50 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900">
+              CAP: ₹10,000 · POST-FACTO PO 48H
+            </span>
+          </div>
+
+          <div className="space-y-3 p-5">
+            <p className="text-xs text-slate-600">
+              If no neighbor plant has the part and a dealer demands instant payment, a{" "}
+              <strong>CRITICAL</strong> breakdown at or under <strong>₹10,000</strong> auto-issues a
+              Petty-Cash / UPI voucher and logs a post-facto ERP PO due within 48 hours.
+            </p>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="dealer-name"
+                  className="mb-1 block text-xs font-semibold text-slate-700"
+                >
+                  Local Dealer Name
+                </label>
+                <input
+                  id="dealer-name"
+                  type="text"
+                  value={dealerName}
+                  onChange={(e) => setDealerName(e.target.value)}
+                  className="w-full border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="dealer-unit-price"
+                  className="mb-1 block text-xs font-semibold text-slate-700"
+                >
+                  Unit Price (₹)
+                </label>
+                <input
+                  id="dealer-unit-price"
+                  type="number"
+                  min={1}
+                  value={unitPriceInput}
+                  onChange={(e) => setUnitPriceInput(e.target.value)}
+                  className="w-full border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+              <div className="font-mono text-xs text-slate-700">
+                Total:{" "}
+                <strong className={voucherTotalInr <= 10000 ? "text-emerald-700" : "text-red-700"}>
+                  ₹{voucherTotalInr.toLocaleString("en-IN")}
+                </strong>{" "}
+                / ₹10,000 cap · Urgency: <strong>{urgency}</strong>
+                {!underImprestCap && (
+                  <span className="ml-2 font-bold text-red-700">(Will route to 48h PO)</span>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={voucherBusy}
+                onClick={handleIssueVoucher}
+                className="inline-flex cursor-pointer items-center gap-2 bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50"
+              >
+                <Zap className="h-3.5 w-3.5 text-amber-400" />
+                {voucherBusy ? "Checking Policy..." : "Issue Auto-Approved Voucher"}
+              </button>
+            </div>
+
+            {voucherFeedback && (
+              <div
+                className={`border px-4 py-2.5 text-xs font-medium ${
+                  voucherFeedback.type === "ok"
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-950"
+                    : "border-red-300 bg-red-50 text-red-900"
+                }`}
+              >
+                {voucherFeedback.text}
+              </div>
+            )}
+          </div>
+        </section>
       </div>
 
       {/* Right 5 Columns: Active Requests Tracker */}
@@ -412,7 +546,12 @@ export function EngineerTab({
           ) : (
             <div className="divide-y divide-slate-200">
               {requests.map((sos) => {
-                const isAccepted = sos.status === "ACCEPTED" || sos.status === "DISPATCHED";
+                const isRejected = sos.status === "REJECTED";
+                const isAccepted =
+                  sos.status === "ACCEPTED" ||
+                  sos.status === "DISPATCHED" ||
+                  sos.status === "AUTO_APPROVED_VOUCHER" ||
+                  sos.status === "RECONCILED";
                 return (
                   <div key={sos.sos_id} className="space-y-2.5 p-4">
                     <div className="flex items-center justify-between gap-2">
@@ -433,9 +572,11 @@ export function EngineerTab({
                         </span>
                         <span
                           className={`inline-flex items-center gap-1 px-2 py-0.5 font-mono text-[11px] font-bold ${
-                            isAccepted
+                            isRejected
+                              ? "bg-red-100 text-red-800"
+                              : isAccepted
                               ? "bg-emerald-100 text-emerald-800"
-                              : "bg-amber-50 text-amber-800 border border-amber-300"
+                              : "border border-amber-300 bg-amber-50 text-amber-800"
                           }`}
                         >
                           {isAccepted && <CheckCircle2 className="h-3 w-3" />}
@@ -463,9 +604,13 @@ export function EngineerTab({
                         <FileCheck2 className="h-4 w-4" />
                         Open Digital Gate-Pass ({sos.gate_pass.pass_id})
                       </button>
+                    ) : isRejected ? (
+                      <p className="font-mono text-[11px] text-red-700">
+                        Rejected by supplier — reserved stock released.
+                      </p>
                     ) : (
                       <p className="font-mono text-[11px] text-slate-500">
-                        Awaiting supplier clearance in Tab 3...
+                        Awaiting supplier clearance...
                       </p>
                     )}
                   </div>
