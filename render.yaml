@@ -10,3 +10,5 @@ services:
         value: "3.12.8"
       - key: GROQ_API_KEY
         sync: false
+      - key: CORS_ORIGINS
+        value: "http://localhost:3000,http://127.0.0.1:3000,https://sparepulse-vidarbha.vercel.app"

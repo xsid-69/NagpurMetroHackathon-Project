@@ -130,6 +130,8 @@ app = FastAPI(
     title="SparePulse API — Vidarbha Industrial SOS & Dead-Stock Exchange",
     version="1.0.0",
     lifespan=lifespan,
+    docs_url="/api/docs",
+    openapi_url="/api/openapi.json",
 )
 
 _raw_origins = os.getenv(
